@@ -39,7 +39,7 @@ final class CompactStatusView: NSView {
     /// Room between a column's edge and its text, so the graph shows around it.
     private let padding: CGFloat = 4
     private let dotDiameter: CGFloat = 7
-    private let batterySize = NSSize(width: 21, height: 10)
+    private let batterySize = NSSize(width: 15, height: 15)
 
     init(store: MonitorStore) {
         self.store = store
@@ -147,7 +147,7 @@ final class CompactStatusView: NSView {
         case .connectivity:
             return dotDiameter
         case .battery:
-            return max(batterySize.width + 10, width("100%", Self.valueFont))
+            return batterySize.width + 3 + width("100%", Self.valueFont)
         }
     }
 
@@ -210,7 +210,8 @@ final class CompactStatusView: NSView {
                 continue
             case .battery:
                 drawBackground(column.frame)
-                drawBattery(rightEdge: column.frame.maxX - padding)
+                drawBattery(in: column.frame)
+                continue
             default:
                 drawBackground(column.frame)
                 drawGraph(column.module, in: column.frame.insetBy(dx: 0, dy: 1))
@@ -269,38 +270,20 @@ final class CompactStatusView: NSView {
                                      withAttributes: attrs)
     }
 
-    /// A small battery in place of a label: its fill says the level and its
-    /// colour the state, at a glance.
-    private func drawBattery(rightEdge: CGFloat) {
+    /// A ring gauge on the left, its arc saying the level and its colour and
+    /// mark the state, with the percentage beside it on one line.
+    private func drawBattery(in frame: NSRect) {
         guard let store else { return }
-        let battery = store.battery
-        let body = NSRect(x: rightEdge - batterySize.width - 1.5, y: bounds.midY - batterySize.height - 0.5,
+        let ring = NSRect(x: frame.minX + padding, y: bounds.midY - batterySize.height / 2,
                           width: batterySize.width, height: batterySize.height)
+        MenuBarBattery.draw(store.battery, in: ring)
 
-        let outline = NSBezierPath(roundedRect: body.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
-        outline.lineWidth = 1
-        NSColor.labelColor.withAlphaComponent(0.5).setStroke()
-        outline.stroke()
-        NSColor.labelColor.withAlphaComponent(0.5).setFill()
-        NSBezierPath(roundedRect: NSRect(x: body.maxX + 0.5, y: body.midY - 1.5, width: 1.5, height: 3),
-                     xRadius: 0.7, yRadius: 0.7).fill()
-
-        let inner = body.insetBy(dx: 1.8, dy: 1.8)
-        let fraction = CGFloat(min(max(battery.percentage, 0), 1))
-        if fraction > 0 {
-            NSColor(BatteryIcon.color(for: battery)).setFill()
-            NSBezierPath(roundedRect: NSRect(x: inner.minX, y: inner.minY,
-                                             width: max(inner.width * fraction, 1.2), height: inner.height),
-                         xRadius: 1, yRadius: 1).fill()
-        }
-
-        if battery.powerState == .charging,
-           let bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil) {
-            bolt.isTemplate = true
-            let side: CGFloat = 9
-            NSColor.labelColor.set()
-            bolt.draw(in: NSRect(x: body.minX - side - 1, y: body.midY - side / 2, width: side, height: side))
-        }
+        let rows = self.rows(.battery)
+        guard rows.count == 2 else { return }
+        let attrs: [NSAttributedString.Key: Any] = [.font: rows[1].1, .foregroundColor: rows[1].2]
+        let size = (rows[1].0 as NSString).size(withAttributes: attrs)
+        (rows[1].0 as NSString).draw(at: NSPoint(x: frame.maxX - padding - size.width, y: bounds.midY - size.height / 2),
+                                     withAttributes: attrs)
     }
 
     private func drawDot(in frame: NSRect) {

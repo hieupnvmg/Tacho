@@ -148,6 +148,13 @@ struct TachoApp: App {
                          InfraStatusController.title(for: mine).size().width))
             exit(0)
         }
+        // `--battery-preview <file.png>`: the menu bar battery in each state,
+        // on a light and a dark menu bar, for checking the drawing.
+        if let index = CommandLine.arguments.firstIndex(of: "--battery-preview"),
+           index + 1 < CommandLine.arguments.count {
+            BatteryPreview.render(to: CommandLine.arguments[index + 1])
+            exit(0)
+        }
         // What the notch's AI page would show, for checking the readers.
         if CommandLine.arguments.contains("--ai-usage") {
             for (name, usage) in [("Codex", CodexReader().read()), ("Claude Code", ClaudeReader().read())] {
@@ -207,6 +214,47 @@ enum SettingsMigration {
         for (key, value) in old where defaults.object(forKey: key) == nil
             && !key.hasPrefix("NS") {
             defaults.set(value, forKey: key)
+        }
+    }
+}
+
+enum BatteryPreview {
+    @MainActor static func render(to path: String) {
+        func sample(_ percent: Double, charging: Bool, plugged: Bool) -> BatterySample {
+            var battery = BatterySample()
+            battery.isPresent = true
+            battery.percentage = percent
+            battery.isCharging = charging
+            battery.isPluggedIn = plugged
+            return battery
+        }
+        let states = [sample(0.8, charging: false, plugged: false), sample(0.12, charging: false, plugged: false),
+                      sample(0.65, charging: true, plugged: true), sample(1.0, charging: false, plugged: true)]
+        let scale: CGFloat = 4, cell = NSSize(width: 44, height: 22)
+        let image = NSImage(size: NSSize(width: cell.width * CGFloat(states.count) * scale, height: cell.height * 2 * scale))
+        image.lockFocusFlipped(true)
+        for (row, name) in [NSAppearance.Name.aqua, .darkAqua].enumerated() {
+            NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+                (row == 0 ? NSColor(white: 0.93, alpha: 1) : NSColor(white: 0.12, alpha: 1)).setFill()
+                NSRect(x: 0, y: CGFloat(row) * cell.height * scale, width: image.size.width, height: cell.height * scale).fill()
+                for (column, battery) in states.enumerated() {
+                    // Drawn on its own transparent layer first, as in a status item.
+                    let glyph = NSImage(size: NSSize(width: cell.width * scale, height: cell.height * scale), flipped: true) { _ in
+                        let transform = NSAffineTransform()
+                        transform.scale(by: scale)
+                        transform.concat()
+                        MenuBarBattery.draw(battery, in: NSRect(x: 14, y: 3, width: 16, height: 16))
+                        return true
+                    }
+                    glyph.draw(in: NSRect(x: CGFloat(column) * cell.width * scale, y: CGFloat(row) * cell.height * scale,
+                                          width: cell.width * scale, height: cell.height * scale),
+                               from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
+            }
+        }
+        image.unlockFocus()
+        if let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: path))
         }
     }
 }

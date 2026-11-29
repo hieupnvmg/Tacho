@@ -171,53 +171,13 @@ final class StatusItemView: NSView {
         ring.stroke()
     }
 
-    private let batterySize = NSSize(width: 25, height: 12)
+    private let batterySize = NSSize(width: 16, height: 16)
 
-    /// A battery drawn by hand: an SF Symbol cannot show the actual charge
+    /// A ring gauge drawn by hand: an SF Symbol cannot show the actual charge
     /// level, only one of five fixed steps.
     private func drawBattery(at origin: NSPoint) {
         guard let store else { return }
-        let battery = store.battery
-        let body = NSRect(origin: origin, size: batterySize)
-        let radius: CGFloat = 3
-
-        let outline = NSBezierPath(roundedRect: body.insetBy(dx: 0.5, dy: 0.5),
-                                   xRadius: radius, yRadius: radius)
-        outline.lineWidth = 1
-        NSColor.labelColor.withAlphaComponent(0.55).setStroke()
-        outline.stroke()
-
-        let cap = NSRect(x: body.maxX + 1, y: body.midY - 2.2, width: 1.8, height: 4.4)
-        NSColor.labelColor.withAlphaComponent(0.55).setFill()
-        NSBezierPath(roundedRect: cap, xRadius: 0.9, yRadius: 0.9).fill()
-
-        let inner = body.insetBy(dx: 2.2, dy: 2.2)
-        let fraction = min(max(battery.percentage, 0), 1)
-        let fillWidth = max(inner.width * CGFloat(fraction), fraction > 0 ? 1.5 : 0)
-        if fillWidth > 0 {
-            let fill = NSRect(x: inner.minX, y: inner.minY, width: fillWidth, height: inner.height)
-            NSColor(BatteryIcon.color(for: battery)).setFill()
-            NSBezierPath(roundedRect: fill, xRadius: 1.4, yRadius: 1.4).fill()
-        }
-
-        // The overlay is what distinguishes the three states at a glance;
-        // without it a plugged-in full battery looks the same as one on its own.
-        let overlay: String?
-        switch battery.powerState {
-        case .charging: overlay = "bolt.fill"
-        case .pluggedNotCharging: overlay = "powerplug.fill"
-        case .onBattery: overlay = nil
-        }
-
-        if let name = overlay,
-           let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil) {
-            symbol.isTemplate = true
-            let side: CGFloat = 10
-            let rect = NSRect(x: body.midX - side / 2, y: body.midY - side / 2,
-                              width: side, height: side)
-            NSColor.labelColor.set()
-            symbol.draw(in: rect)
-        }
+        MenuBarBattery.draw(store.battery, in: NSRect(origin: origin, size: batterySize))
     }
 
     // MARK: Redraw
@@ -301,7 +261,7 @@ final class StatusItemView: NSView {
 
         var width = ceil(textWidth)
         if !graphSeries.isEmpty { width += graphWidth + spacing }
-        if drawsBattery { width += batterySize.width + 3 + spacing }
+        if drawsBattery { width += batterySize.width + 1 + spacing }
         return max(width + inset * 2, 20)
     }
 
@@ -317,7 +277,7 @@ final class StatusItemView: NSView {
 
         if drawsBattery {
             drawBattery(at: NSPoint(x: x, y: (bounds.height - batterySize.height) / 2))
-            x += batterySize.width + 3 + spacing
+            x += batterySize.width + 1 + spacing
         }
 
         let series = graphSeries
@@ -392,6 +352,86 @@ final class StatusItemView: NSView {
 
             entry.color.withAlphaComponent(0.75).setFill()
             path.fill()
+        }
+    }
+}
+
+/// The battery in the menu bar as a ring gauge: the arc says the level, its
+/// colour and the mark in the middle say the power state.
+/// - on battery: the arc in the text colour (amber under 30%, red under 15%),
+///   nothing in the middle — the percentage sits beside it;
+/// - charging: a green arc with a bolt in the middle;
+/// - plugged in but not charging (full, or held by macOS): a green arc with a
+///   plug in the middle.
+enum MenuBarBattery {
+    static func ringColor(for battery: BatterySample) -> NSColor {
+        switch battery.powerState {
+        case .charging, .pluggedNotCharging:
+            return NSColor(Palette.memory)
+        case .onBattery:
+            switch battery.percentage {
+            case ..<0.15: return NSColor(Palette.critical)
+            case ..<0.3: return NSColor(Palette.warning)
+            default: return .labelColor
+            }
+        }
+    }
+
+    /// Draws the gauge in the largest circle that fits `rect`.
+    static func draw(_ battery: BatterySample, in rect: NSRect) {
+        let diameter = min(rect.width, rect.height)
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let lineWidth = max(1.6, diameter * 0.15)
+        let radius = diameter / 2 - lineWidth / 2
+
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = lineWidth
+        NSColor.labelColor.withAlphaComponent(0.2).setStroke()
+        track.stroke()
+
+        let fraction = CGFloat(min(max(battery.percentage, 0), 1))
+        if fraction > 0 {
+            // From twelve o'clock, clockwise on screen whichever way the
+            // context is flipped.
+            let flipped = NSGraphicsContext.current?.isFlipped ?? false
+            let top: CGFloat = flipped ? -90 : 90
+            let sweep = 360 * max(fraction, 0.02)
+            let arc = NSBezierPath()
+            arc.appendArc(withCenter: center, radius: radius, startAngle: top,
+                          endAngle: flipped ? top + sweep : top - sweep, clockwise: !flipped)
+            arc.lineWidth = lineWidth
+            arc.lineCapStyle = fraction < 1 ? .round : .butt
+            ringColor(for: battery).setStroke()
+            arc.stroke()
+        }
+
+        let name: String
+        switch battery.powerState {
+        case .charging: name = "bolt.fill"
+        case .pluggedNotCharging: name = "powerplug.fill"
+        case .onBattery: return
+        }
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: diameter, weight: .black)) else { return }
+        // Fitted inside the ring with a little air around it.
+        let room = (radius - lineWidth / 2) * 2 * 0.95
+        let size = symbol.size
+        let scale = min(room / max(size.width, 1), room / max(size.height, 1))
+        let mark = NSRect(x: center.x - size.width * scale / 2, y: center.y - size.height * scale / 2,
+                          width: size.width * scale, height: size.height * scale)
+        tinted(symbol, ringColor(for: battery)).draw(in: mark, from: .zero, operation: .sourceOver,
+                                                     fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    /// A template symbol in a colour resolved at draw time, so it follows each
+    /// menu bar's light or dark appearance.
+    private static func tinted(_ image: NSImage, _ color: NSColor) -> NSImage {
+        NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            color.set()
+            rect.fill(using: .sourceAtop)
+            return true
         }
     }
 }
